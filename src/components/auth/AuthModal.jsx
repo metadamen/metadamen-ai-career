@@ -55,29 +55,53 @@ export default function AuthModal({ mode, onClose, onSuccess, pendingCRI }) {
     if (!form.email.trim()) e.email = "Email address is required";
     else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) e.email = "Please enter a valid email address (e.g. you@example.com)";
     if (!form.password) e.password = "Password is required";
-    else if (tab === "signup" && form.password.length < 6) e.password = "Password must be at least 6 characters";
+    else if (tab === "signup" && form.password.length < 8) e.password = "Password must be at least 8 characters";
     setErrors(e);
     return Object.keys(e).length === 0;
   };
 
-  const saveAuth = (data) => {
-    localStorage.setItem("auth_token", data.token);
-    // Decode JWT to extract user_id if not provided directly
-    let userId = data.user_id;
-    if (!userId && data.token) {
-      try {
-        const payload = JSON.parse(atob(data.token.split(".")[1]));
-        userId = payload.user_id || payload.sub || data.email;
-      } catch {}
-    }
+  const saveAuth = ({ access_token, user, isGuest = false }) => {
+    if (access_token) localStorage.setItem("auth_token", access_token);
+    const userId = user?.id || user?.user_id || user?.email || null;
     localStorage.setItem("auth_user", JSON.stringify({
-      user_id: userId || data.email,
-      fullName: data.fullName,
-      email: data.email,
-      role: data.role,
-      isGuest: data.isGuest || false,
-      isFirstDashboardVisit: data.isFirstDashboardVisit !== false,
+      user_id: userId || user?.email || null,
+      id: userId || user?.email || null,
+      fullName: user?.full_name || user?.fullName || "Student",
+      email: user?.email || null,
+      role: user?.role || "user",
+      isGuest,
+      isFirstDashboardVisit: user?.is_first_dashboard_visit !== false && user?.isFirstDashboardVisit !== false,
     }));
+  };
+
+  const upsertStudentRecord = async ({ fullName, email, phone, college }) => {
+    if (!email) return null;
+    try {
+      const existing = await base44.entities.Student.filter({ email }, "-created_date", 1);
+      const current = existing?.[0] || null;
+      const base = {
+        full_name: fullName || current?.full_name || "",
+        email,
+        phone: phone || current?.phone || "",
+        college: college || current?.college || "",
+        role: current?.role || "user",
+        is_guest: current?.is_guest || false,
+        is_first_dashboard_visit: current?.is_first_dashboard_visit ?? true,
+        // This app previously used custom Student password hashing via backend functions.
+        // When using Base44 Auth, we store a placeholder so schemas that require this field won't fail.
+        password_hash: current?.password_hash || "base44_auth",
+      };
+
+      if (current?.id) {
+        await base44.entities.Student.update(current.id, base);
+        return current.id;
+      }
+
+      const created = await base44.entities.Student.create(base);
+      return created?.id || null;
+    } catch (_) {
+      return null;
+    }
   };
 
   const handleSubmit = async () => {
@@ -86,67 +110,93 @@ export default function AuthModal({ mode, onClose, onSuccess, pendingCRI }) {
     setApiError("");
     try {
       if (tab === "signup") {
-        const res = await base44.functions.invoke("registerStudent", {
-          fullName: form.fullName, email: form.email, phone: form.phone,
-          college: form.college, password: form.password
+        await base44.auth.register({ email: form.email, password: form.password });
+        const { access_token, user } = await base44.auth.loginViaEmailPassword(form.email, form.password);
+        const updatedUser = await base44.auth.updateMe({
+          full_name: form.fullName,
+          phone: form.phone,
+          college: form.college,
+          college_name: form.college,
+          role: user?.role || "user",
         });
-        if (res.data?.token) {
-          saveAuth(res.data);
-          // Super admin redirect
-          if (res.data.isSuperAdmin || res.data.role === "super_admin") {
-            window.location.href = createPageUrl("AdminDashboard");
-            return;
-          }
-          // Transfer guest CRI to new account if available
-          const criSource = pendingCRI || (() => { try { return JSON.parse(localStorage.getItem("guest_cri") || "null"); } catch { return null; } })();
-          if (criSource) {
-            const userId = res.data.user_id || (() => { try { const p = JSON.parse(atob(res.data.token.split(".")[1])); return p.user_id || p.sub || res.data.email; } catch { return res.data.email; } })();
-            await base44.entities.CRIReport.create({
-              user_id: userId,
-              attempt_number: 1,
-              answers_snapshot: criSource.answers || {},
-              aptitude_score: criSource.aptitude,
-              technical_score: criSource.technical,
-              communication_score: criSource.communication,
-              behavioral_score: criSource.behavioral,
-              overall_cri: criSource.overall_cri,
-              placement_probability: criSource.placement_probability,
-              improvement_roadmap: {
-                ...(criSource.improvement_roadmap || {}),
-                aptitude_sub_scores: {
-                  quantitative: criSource.quantitative || 0,
-                  logical: criSource.logical || 0,
-                  verbal: criSource.verbal || 0,
-                },
-              },
-            });
-            localStorage.removeItem("guest_cri");
-            window.location.href = createPageUrl("Dashboard");
-            return;
-          }
-          // New registration with no prior CRI — go to Career Diagnostic
-          window.location.href = createPageUrl("CareerDiagnostic");
+        saveAuth({ access_token, user: updatedUser });
+        await upsertStudentRecord({
+          fullName: updatedUser?.full_name || form.fullName,
+          email: updatedUser?.email || form.email,
+          phone: updatedUser?.phone || form.phone,
+          college: updatedUser?.college || form.college,
+        });
+
+        // Super admin redirect
+        if (updatedUser?.role === "super_admin") {
+          window.location.href = createPageUrl("AdminDashboard");
           return;
-        } else {
-          setApiError(res.data?.error || "Registration failed");
         }
-      } else {
-        const res = await base44.functions.invoke("loginStudent", { email: form.email, password: form.password });
-        if (res.data?.token) {
-          saveAuth(res.data);
-          onSuccess?.(res.data);
-          if (res.data.role === "super_admin") {
-            window.location.href = createPageUrl("AdminDashboard");
-            return;
-          }
+
+        // Transfer guest CRI to new account if available
+        const criSource = pendingCRI || (() => { try { return JSON.parse(localStorage.getItem("guest_cri") || "null"); } catch { return null; } })();
+        if (criSource) {
+          await base44.entities.CRIReport.create({
+            user_id: updatedUser?.id,
+            attempt_number: 1,
+            answers_snapshot: criSource.answers || {},
+            aptitude_score: criSource.aptitude,
+            technical_score: criSource.technical,
+            communication_score: criSource.communication,
+            behavioral_score: criSource.behavioral,
+            overall_cri: criSource.overall_cri,
+            placement_probability: criSource.placement_probability,
+            improvement_roadmap: {
+              ...(criSource.improvement_roadmap || {}),
+              aptitude_sub_scores: {
+                quantitative: criSource.quantitative || 0,
+                logical: criSource.logical || 0,
+                verbal: criSource.verbal || 0,
+              },
+            },
+          });
+          localStorage.removeItem("guest_cri");
           window.location.href = createPageUrl("Dashboard");
           return;
-        } else {
-          setApiError(res.data?.error || "Invalid email or password");
         }
+
+        // New registration with no prior CRI — go to Career Diagnostic
+        window.location.href = createPageUrl("CareerDiagnostic");
+        return;
+      } else {
+        const { access_token, user } = await base44.auth.loginViaEmailPassword(form.email, form.password);
+        saveAuth({ access_token, user });
+        await upsertStudentRecord({
+          fullName: user?.full_name || form.fullName,
+          email: user?.email || form.email,
+          phone: user?.phone || form.phone,
+          college: user?.college || form.college,
+        });
+        onSuccess?.({
+          token: access_token,
+          user_id: user?.id,
+          fullName: user?.full_name,
+          email: user?.email,
+          role: user?.role,
+          isGuest: false,
+          isFirstDashboardVisit: user?.is_first_dashboard_visit !== false,
+        });
+        if (user?.role === "super_admin") {
+          window.location.href = createPageUrl("AdminDashboard");
+          return;
+        }
+        window.location.href = createPageUrl("Dashboard");
+        return;
       }
     } catch (err) {
-      const msg = err?.response?.data?.error || err?.message || "Something went wrong. Please try again.";
+      const msg =
+        err?.data?.detail ||
+        err?.data?.message ||
+        err?.response?.data?.detail ||
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        err?.message ||
+        "Something went wrong. Please try again.";
       setApiError(msg);
     }
     setLoading(false);
@@ -157,15 +207,24 @@ export default function AuthModal({ mode, onClose, onSuccess, pendingCRI }) {
     setLoading(true);
     setApiError("");
     try {
-      const res = await base44.functions.invoke("guestLogin", {});
-      if (res.data?.token) {
-        saveAuth(res.data);
-        onSuccess?.(res.data);
-      } else {
-        setApiError("Guest login failed.");
-      }
+      const guestId = typeof crypto !== "undefined" && crypto.randomUUID
+        ? `guest_${crypto.randomUUID()}`
+        : `guest_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+
+      const guestUser = {
+        id: guestId,
+        email: `${guestId}@guest.local`,
+        full_name: "Guest User",
+        role: "guest",
+        is_first_dashboard_visit: true,
+      };
+
+      // Keep compatibility with existing local checks
+      localStorage.setItem("auth_token", "guest");
+      saveAuth({ access_token: "guest", user: guestUser, isGuest: true });
+      onSuccess?.({ token: "guest", user_id: guestId, email: guestUser.email, fullName: guestUser.full_name, role: "guest", isGuest: true });
     } catch (err) {
-      setApiError(err?.response?.data?.error || "Guest login failed.");
+      setApiError(err?.message || "Guest login failed.");
     }
     setLoading(false);
   };
@@ -177,8 +236,11 @@ export default function AuthModal({ mode, onClose, onSuccess, pendingCRI }) {
     }
     setForgotLoading(true);
     setApiError("");
-    // Simulate sending reset email (show success message)
-    await new Promise(r => setTimeout(r, 1000));
+    try {
+      await base44.auth.resetPasswordRequest(forgotEmail);
+    } catch (_) {
+      // Avoid user enumeration, but still show a consistent success UX.
+    }
     setForgotSent(true);
     setForgotLoading(false);
   };

@@ -16,6 +16,8 @@ function UserMenu({ authUser }) {
   const handleSignOut = () => {
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_user");
+    localStorage.removeItem("base44_access_token");
+    localStorage.removeItem("token");
     window.location.reload();
   };
 

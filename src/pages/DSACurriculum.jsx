@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { base44 } from "@/api/base44Client";
+import { calculateCRI } from "@/lib/criCalculator";
 
 const TECH_MODULE_IDS = ["dsa", "cn", "os", "dbms", "sql", "c", "oop"];
 import { BookOpen, CheckCircle2, ArrowRight, Brain, Lock, Play, ChevronDown, ChevronUp, RotateCcw, Code2 } from "lucide-react";
@@ -478,17 +479,16 @@ function DSACurriculumInner() {
       const shared = rawShared ? JSON.parse(rawShared) : {};
       shared["dsa"] = getDSAModuleStatus(ms);
       localStorage.setItem(`tech_modules_${userId}`, JSON.stringify(shared));
-      const allDone = TECH_MODULE_IDS.every(id => shared[id] === "passed");
-      if (allDone) {
-        const reports = await base44.entities.CRIReport.filter({ user_id: userId }, "-created_date", 1);
-        const report = reports[0];
-        const scores = { aptitude: report?.aptitude_score ?? 50, technical: 88, communication: report?.communication_score ?? 50, hr: report?.behavioral_score ?? 50 };
-        const criResult = await base44.functions.invoke("calculateCRI", { scores });
-        const cri = criResult.data?.cri || {};
-        const updateData = { user_id: userId, technical_score: 88, overall_cri: cri.total_points ?? 0, cri_points: cri.total_points ?? 0, cri_stars: cri.total_stars ?? 0, placement_ready: cri.placement_ready ?? false, module_cri: cri.modules ?? {} };
-        if (report?.id) await base44.entities.CRIReport.update(report.id, updateData);
-        else await base44.entities.CRIReport.create(updateData);
-      }
+	      const allDone = TECH_MODULE_IDS.every(id => shared[id] === "passed");
+	      if (allDone) {
+	        const reports = await base44.entities.CRIReport.filter({ user_id: userId }, "-created_date", 1);
+	        const report = reports[0];
+	        const scores = { aptitude: report?.aptitude_score ?? 50, technical: 88, communication: report?.communication_score ?? 50, hr: report?.behavioral_score ?? 50 };
+	        const cri = calculateCRI(scores);
+	        const updateData = { user_id: userId, technical_score: 88, overall_cri: cri.total_points ?? 0, cri_points: cri.total_points ?? 0, cri_stars: cri.total_stars ?? 0, placement_ready: cri.placement_ready ?? false, module_cri: cri.modules ?? {} };
+	        if (report?.id) await base44.entities.CRIReport.update(report.id, updateData);
+	        else await base44.entities.CRIReport.create(updateData);
+	      }
     } catch (_) {}
   };
 

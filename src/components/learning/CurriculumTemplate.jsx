@@ -3,6 +3,7 @@ import { BookOpen, CheckCircle2, ArrowRight, Lock, Play, ChevronDown, ChevronUp,
 import AuthGuard from "@/components/auth/AuthGuard";
 import { useAIQuestions, getTopicKey } from "./AIQuestionEngine";
 import { base44 } from "@/api/base44Client";
+import { calculateCRI } from "@/lib/criCalculator";
 import { getStoredAuthEmail, getStoredAuthUserId } from "@/lib/studentAuth";
 import confetti from "canvas-confetti";
 
@@ -536,8 +537,7 @@ export default function CurriculumTemplate({
         communication: report?.communication_score ?? 50,
         hr: report?.behavioral_score ?? 50,
       };
-      const criResult = await base44.functions.invoke("calculateCRI", { scores });
-      const cri = criResult.data?.cri || {};
+      const cri = calculateCRI(scores);
       const updateData = {
         user_id: uid,
         technical_score: 92,

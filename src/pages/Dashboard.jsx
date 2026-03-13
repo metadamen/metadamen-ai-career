@@ -20,6 +20,7 @@ import CRIBeforeAfterCard from "@/components/dashboard/CRIBeforeAfterCard";
 import PlacementProbabilityGauge from "@/components/dashboard/PlacementProbabilityGauge";
 import { ALL_DSA_MOCK_TESTS } from "@/components/learning/dsaData";
 import { computeTechModuleStatusesFromSnapshot, isAllTechModulesPassed, TECH_MODULE_IDS } from "@/lib/techStatus";
+import { calculateCRI } from "@/lib/criCalculator";
 
 function DashboardInner() {
   const [student, setStudent] = useState(null);
@@ -57,7 +58,6 @@ function DashboardInner() {
 
     // Load CRI reports - try both user_id and email as fallback
     loadCRIReports(userId, u.email);
-    loadCRIData();
     // Load student entity record for module statuses
     loadStudentRecord(u.email);
   }, []);
@@ -97,13 +97,6 @@ function DashboardInner() {
     }
   };
 
-  const loadCRIData = async () => {
-    try {
-      const res = await base44.functions.invoke("calculateCRI", {});
-      if (res?.data?.cri) setCriData(res.data.cri);
-    } catch (_) {}
-  };
-
   const loadCRIReports = async (userId, email) => {
     try {
       // Try by user_id first
@@ -114,6 +107,33 @@ function DashboardInner() {
       }
       const loaded = reports || [];
       setCriReports(loaded);
+
+      // Derive CRI locally from the latest report (avoids backend functions).
+      const latest = loaded?.[0] || null;
+      if (latest) {
+        const scores = {
+          aptitude: latest.aptitude_score || 0,
+          technical: latest.technical_score || 0,
+          communication: latest.communication_score || 0,
+          hr: latest.behavioral_score || 0,
+        };
+        const cri = calculateCRI(scores);
+        setCriData(cri);
+
+        // Persist CRI fields back to the report if they're missing.
+        if (latest.id && (latest.cri_points == null || latest.cri_stars == null || latest.module_cri == null)) {
+          base44.entities.CRIReport.update(latest.id, {
+            overall_cri: cri.total_points ?? (latest.overall_cri || 0),
+            cri_points: cri.total_points ?? 0,
+            cri_stars: cri.total_stars ?? 0,
+            placement_ready: cri.placement_ready ?? false,
+            module_cri: cri.modules ?? {},
+          }).catch(() => {});
+        }
+      } else {
+        setCriData(null);
+      }
+
       // Show the welcome/diagnostic popup if user has no CRI report at all
       if (!loaded || loaded.length === 0) {
         setShowFreeModule(true);

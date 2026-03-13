@@ -130,6 +130,8 @@ export default function AdminDashboard() {
   const handleLogout = () => {
     localStorage.removeItem("auth_token");
     localStorage.removeItem("auth_user");
+    localStorage.removeItem("base44_access_token");
+    localStorage.removeItem("token");
     window.location.href = createPageUrl("Landing");
   };
 
